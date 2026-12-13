@@ -1,6 +1,29 @@
-sessions/
+# Dependencies
 node_modules/
+
+# Build output
+dist/
+out/
+release/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# Environment & Secrets
 .env
-node_modules/
-.env
-vendor/
+.env.local
+.env.*.local
+
+# Database terpusat STB & Backup lokal
+data/
+*Backup*.json
+*backup*.json
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
