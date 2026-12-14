@@ -17,7 +17,7 @@ Dilengkapi database terpusat (`data/database.json`), monitor suhu CPU/RAM STB, *
 ## Instalasi Cepat 1 Langkah di STB Armbian
 
 ```bash
-git clone https://github.com/adhyhimlu-hue/altra-billing.git /var/www/altra-billing
+git clone https://github.com/altra-net/altra-billing.git /var/www/altra-billing
 cd /var/www/altra-billing
 sudo bash install-armbian.sh
 ```
