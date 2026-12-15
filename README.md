@@ -67,7 +67,7 @@ altra-billing/
 ### Opsi 1 — Instalasi Otomatis dari GitHub (Disarankan)
 
 ```bash
-git clone https://github.com/adhyhimlu-hue/altra-billing.git /var/www/altra-billing
+git clone https://github.com/altra-net/altra-billing.git /var/www/altra-billing
 cd /var/www/altra-billing
 sudo bash install-armbian.sh
 ```
