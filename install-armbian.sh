@@ -33,12 +33,16 @@ if [ "${NEED_NODE}" -eq 1 ]; then
 fi
 
 mkdir -p "$(dirname "${APP_DIR}")"
-if [ -d "${APP_DIR}/.git" ]; then
-  git -C "${APP_DIR}" pull --ff-only || true
-elif [ -f "./server.js" ] && { [ -f "./index.html" ] || [ -f "./altra-billing.html" ]; }; then
+if [ -f "${APP_DIR}/data/database.json" ]; then
+  cp -f "${APP_DIR}/data/database.json" "/root/altra-database-backup-$(date +%Y%m%d%H%M%S).json"
+fi
+if [ -f "./server.js" ] && { [ -f "./index.html" ] || [ -f "./altra-billing.html" ]; }; then
   mkdir -p "${APP_DIR}"
   cp -f ./server.js "${APP_DIR}/server.js"
   if [ -f "./index.html" ]; then cp -f ./index.html "${APP_DIR}/index.html"; else cp -f ./altra-billing.html "${APP_DIR}/index.html"; fi
+  if [ -f "./package.json" ]; then cp -f ./package.json "${APP_DIR}/package.json"; fi
+elif [ -d "${APP_DIR}/.git" ]; then
+  git -C "${APP_DIR}" pull --ff-only || true
 else
   rm -rf "${APP_DIR}"
   git clone "${REPO_URL}" "${APP_DIR}"
@@ -54,6 +58,11 @@ if [ ! -f "${APP_DIR}/server.js" ]; then
 fi
 
 mkdir -p "${APP_DIR}/data/backups"
+mkdir -p "${APP_DIR}/data/baileys-auth"
+if [ -f "${APP_DIR}/package.json" ]; then
+  echo "[3b/6] Memasang dependensi Node.js (Baileys WhatsApp & QRCode)..."
+  npm --prefix "${APP_DIR}" install --omit=dev || true
+fi
 NODE_BIN="$(command -v node)"
 cat << EOF > "/etc/systemd/system/${SERVICE_NAME}.service"
 [Unit]
