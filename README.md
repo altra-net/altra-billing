@@ -16,7 +16,7 @@
 - **Tagihan Massal, Pembayaran & Cetak Dokumen:** Generate tagihan bulanan massal, pencatatan pembayaran dengan biaya tambahan/diskon, cetak **Invoice PDF A4** (dengan logo usaha & QRIS otomatis) dan **Struk Thermal 80mm**.
 - **WhatsApp Gateway Multi-Engine:**
   - **Baileys Built-in (Scan QR di STB Armbian):** Tanpa biaya langganan pihak ketiga, dilengkapi validasi nomor `onWhatsApp()`, pelindung anti-crash Node.js v20, `makeCacheableSignalKeyStore`, dan pemulihan otomatis sesi Signal yang rusak.
-  - **Gateway Eksternal:** Mendukung **Fonnte**, **Wablas**, dan **Generic / External Baileys** yang diteruskan melalui backend server STB (bebas error CORS browser).
+  - **Gateway Eksternal:** Mendukung **Fonnte**, **MPWA** (`api_key`, `sender`, `number`, `message`), **Wablas**, dan **Generic / External Baileys** yang diteruskan melalui backend server STB (bebas error CORS browser).
 - **Telegram Bot API:** Kirim notifikasi pembayaran masuk, laporan rekap keuangan, dan laporan eksekusi Cron harian otomatis ke admin/grup Telegram.
 - **Auto-Isolir 1 Mbps & Auto-Restore MikroTik (ROS v6 & v7):**
   - Mendukung **Binary API (Port 8728)** untuk RouterOS v6 & v7.
@@ -67,7 +67,7 @@ altra-billing/
 ### Opsi 1 — Instalasi Otomatis dari GitHub (Disarankan)
 
 ```bash
-git clone https://github.com/altra-net/altra-billing.git /var/www/altra-billing
+git clone https://github.com/adhyhimlu-hue/altra-billing.git /var/www/altra-billing
 cd /var/www/altra-billing
 sudo bash install-armbian.sh
 ```
@@ -115,6 +115,15 @@ Skrip `install-armbian.sh` akan otomatis:
 4. Pindai QR Code dari **WhatsApp HP → Perangkat Tertaut → Tautkan Perangkat** hingga badge status berubah menjadi **`CONNECTED`**.
 5. Isi **No. WhatsApp CS / Admin** di panel *Profil Usaha / ISP*, klik **Simpan Semua Pengaturan**, lalu tekan **Tes Kirim WA**.
 
+### 1b. WhatsApp Gateway MPWA (POST & GET) / Custom WA Gateway
+
+1. Buka menu **Integrasi API & Set → WhatsApp Gateway API**.
+2. Pilih **Format Payload / Engine:** **`MPWA (api_key, sender, number, message)`**.
+3. Isi **Endpoint URL (POST):** `https://domain-mpwa.com/send-message` (atau alamat IP lokal server MPWA Anda, mis. `http://192.168.88.252:8000/send-message`).
+4. Isi **API Key / Authorization Token** sesuai API Key di dashboard MPWA Anda.
+5. Isi **Nomor Pengirim / Sender (MPWA)** dengan nomor WhatsApp yang tertaut di MPWA (format `628...`).
+6. Klik **Simpan Semua Pengaturan** lalu uji dengan tombol **Tes Kirim WA**.
+
 ### 2. MikroTik RouterOS v6 & v7 (Auto-Isolir 1 Mbps)
 
 Jalankan perintah berikut di **WinBox → New Terminal** (aktifkan **Safe Mode `Ctrl + X`** terlebih dahulu):
@@ -157,7 +166,7 @@ Selanjutnya, pada menu **Integrasi API & Set → Integrasi MikroTik RouterOS v6 
 | `GET` | `/api/wa/status` | Status koneksi WhatsApp Baileys & data QR Code (`base64`) |
 | `POST` | `/api/wa/connect` | Inisialisasi koneksi WebSocket Baileys / minta QR baru |
 | `POST` | `/api/wa/logout` | Putuskan sesi WhatsApp & bersihkan folder `data/baileys-auth` |
-| `POST` | `/api/wa/send` | Kirim pesan WhatsApp (Baileys Built-in / Fonnte / Wablas / Generic) |
+| `POST` | `/api/wa/send` | Kirim pesan WhatsApp (Baileys Built-in / Fonnte / MPWA / Wablas / Generic) |
 | `POST` | `/api/tg/send` | Kirim pesan notifikasi via Telegram Bot API |
 | `POST` | `/api/mikrotik/test` | Uji koneksi router MikroTik & cek ketersediaan profil `ISOLIR-1M` |
 | `POST` | `/api/mikrotik/sync` | Eksekusi isolir atau restore profil PPPoE pelanggan secara manual |

@@ -1,4 +1,4 @@
-// ALTRA-BILLING v2.3.1 — Armbian STB Server, WhatsApp Baileys, Telegram & MikroTik ROS v6/v7
+// ALTRA-BILLING v2.4.1 — Armbian STB Server, WhatsApp Baileys, Telegram & MikroTik ROS v6/v7
 process.on('unhandledRejection', (err) => {
   console.error('[BAILEYS/NODE WARN]', err && err.message ? err.message : err);
 });
@@ -22,18 +22,50 @@ let DisconnectReason = null;
 let fetchLatestBaileysVersion = null;
 let Browsers = null;
 let QRCode = null;
+let baileysPkgVersion = null;
+let baileysLoadError = null;
+
+try { QRCode = require('qrcode'); } catch (e) {}
+try {
+  const pkgPath = require.resolve('@whiskeysockets/baileys/package.json');
+  baileysPkgVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || null;
+} catch (e) {}
+
+function bindBaileysExports(mod) {
+  if (!mod) return false;
+  baileysMod = mod;
+  makeWASocket = mod.makeWASocket || mod.default?.makeWASocket || mod.default || mod;
+  if (typeof makeWASocket !== 'function' && typeof mod.default?.default === 'function') {
+    makeWASocket = mod.default.default;
+  }
+  useMultiFileAuthState = mod.useMultiFileAuthState || mod.default?.useMultiFileAuthState;
+  makeCacheableSignalKeyStore = mod.makeCacheableSignalKeyStore || mod.default?.makeCacheableSignalKeyStore;
+  DisconnectReason = mod.DisconnectReason || mod.default?.DisconnectReason;
+  fetchLatestBaileysVersion = mod.fetchLatestBaileysVersion || mod.default?.fetchLatestBaileysVersion;
+  Browsers = mod.Browsers || mod.default?.Browsers;
+  return typeof makeWASocket === 'function' && typeof useMultiFileAuthState === 'function';
+}
 
 try {
-  baileysMod = require('@whiskeysockets/baileys');
-  makeWASocket = baileysMod.default || baileysMod.makeWASocket || baileysMod;
-  useMultiFileAuthState = baileysMod.useMultiFileAuthState;
-  makeCacheableSignalKeyStore = baileysMod.makeCacheableSignalKeyStore;
-  DisconnectReason = baileysMod.DisconnectReason;
-  fetchLatestBaileysVersion = baileysMod.fetchLatestBaileysVersion;
-  Browsers = baileysMod.Browsers;
-  QRCode = require('qrcode');
+  bindBaileysExports(require('@whiskeysockets/baileys'));
 } catch (e) {
-  console.error('[INIT] Modul Baileys/QRCode belum terpasang:', e.message);
+  baileysLoadError = e.message;
+}
+
+async function ensureBaileysLoaded() {
+  if (typeof makeWASocket === 'function' && typeof useMultiFileAuthState === 'function') return true;
+  try {
+    const mod = await import('@whiskeysockets/baileys');
+    if (bindBaileysExports(mod)) {
+      baileysLoadError = null;
+      waState.available = true;
+      waState.baileysVersion = baileysPkgVersion;
+      return true;
+    }
+  } catch (e) {
+    baileysLoadError = e.message;
+  }
+  return false;
 }
 
 const PORT = Number(process.env.PORT || 8088);
@@ -58,7 +90,8 @@ let waState = {
   qrDataUrl: null,
   phone: null,
   name: null,
-  lastError: makeWASocket ? null : 'Paket @whiskeysockets/baileys belum terpasang (jalankan npm install).'
+  baileysVersion: baileysPkgVersion,
+  lastError: null
 };
 
 const MONTH_NAMES = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
@@ -299,49 +332,132 @@ async function sendWhatsAppServer(db, phone, message, timestamp, overrideSetting
     }
   }
 
-  // Jalur 2: Gateway Eksternal (Fonnte / Wablas / Generic Baileys)
-  if (!waEndpoint || !waApiKey) {
+  // Jalur 2: Gateway Eksternal (Fonnte / MPWA POST & GET / Wablas / Generic Self-Hosted)
+  const cleanEndpoint = String(waEndpoint || '').trim();
+  const cleanApiKey = String(waApiKey || '').trim();
+  if (!cleanEndpoint || !cleanApiKey) {
     return { ok: false, skipped: true, error: 'Endpoint URL & API Key WhatsApp belum diisi' };
   }
-  let payload = { target, message: textMsg };
-  if (mode === 'wablas') payload = { phone: target, message: textMsg };
-  else if (mode === 'generic') payload = { number: target, message: textMsg };
+  const isMpwaAny = mode === 'mpwa' || mode === 'mpwa-get';
+  const channelLabel = isMpwaAny ? 'WhatsApp MPWA' : 'WhatsApp API';
+  if (!/^https?:\/\//i.test(cleanEndpoint)) {
+    const errTxt = 'Endpoint URL harus diawali http:// atau https://';
+    const log = pushLog(db, channelLabel, target, 'Gagal', errTxt, timestamp);
+    return { ok: false, error: errTxt, log };
+  }
+  const senderNum = normalizeWhatsApp(s.waSender || s.ispPhone || '');
+  if (isMpwaAny && !senderNum) {
+    const errTxt = 'Nomor Pengirim (Sender MPWA) belum diisi di pengaturan';
+    const log = pushLog(db, channelLabel, target, 'Gagal', errTxt, timestamp);
+    return { ok: false, error: errTxt, log };
+  }
 
-  try {
-    const res = await fetch(waEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: waApiKey },
-      body: JSON.stringify(payload)
+  async function doGatewayRequest(reqMethod, urlStr, reqHeaders, reqBody) {
+    let targetUrl = urlStr;
+    const makeOpts = () => ({
+      method: reqMethod,
+      headers: reqHeaders,
+      ...(reqBody !== undefined ? { body: reqBody } : {}),
+      redirect: 'manual',
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
     });
+    let res = await fetch(targetUrl, makeOpts());
+    for (let hop = 0; hop < 3 && [301, 302, 303, 307, 308].includes(res.status); hop++) {
+      const loc = res.headers.get('location');
+      if (!loc) break;
+      targetUrl = new URL(loc, targetUrl).toString();
+      res = await fetch(targetUrl, makeOpts());
+    }
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
     const text = await res.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (e) {}
-    const isOk = res.ok && (parsed ? parsed.status !== false && parsed.ok !== false : true);
-    const info = parsed?.reason || parsed?.message || text || ('HTTP ' + res.status);
-    const log = pushLog(db, 'WhatsApp API', target, isOk ? 'Berhasil' : 'Gagal', info, timestamp);
-    return isOk ? { ok: true, response: info, log } : { ok: false, error: info, log };
+    const isHtmlResp = contentType.includes('text/html') || /^\s*<(?:!doctype|html|head|body)/i.test(text);
+    const jsonFailed = parsed
+      ? (parsed.status === false || parsed.status === 'false' || parsed.success === false || parsed.ok === false || (parsed.error && !parsed.ok && parsed.status !== true))
+      : false;
+    const isOk = res.ok && !isHtmlResp && !jsonFailed;
+    let info = '';
+    if (parsed) {
+      info = parsed.msg || parsed.reason || parsed.message || (typeof parsed.error === 'string' ? parsed.error : '') || (isOk ? 'Terkirim' : ('HTTP ' + res.status));
+    } else if (isHtmlResp) {
+      info = 'HTTP ' + res.status + ' — URL mengembalikan HTML (' + targetUrl + ')';
+    } else {
+      info = text.trim() || ('HTTP ' + res.status);
+    }
+    return { isOk, info, status: res.status, targetUrl, parsed };
+  }
+
+  try {
+    let result;
+    if (mode === 'mpwa-get') {
+      const u = new URL(cleanEndpoint);
+      u.searchParams.set('api_key', cleanApiKey);
+      u.searchParams.set('sender', senderNum);
+      u.searchParams.set('number', target);
+      u.searchParams.set('message', textMsg);
+      result = await doGatewayRequest('GET', u.toString(), { Accept: 'application/json', 'x-api-key': cleanApiKey }, undefined);
+    } else if (mode === 'mpwa') {
+      const mpwaPayload = { api_key: cleanApiKey, sender: senderNum, number: target, phone: target, to: target, message: textMsg };
+      const jsonHeaders = { 'Content-Type': 'application/json', Accept: 'application/json', 'x-api-key': cleanApiKey };
+      result = await doGatewayRequest('POST', cleanEndpoint, jsonHeaders, JSON.stringify(mpwaPayload));
+      // Fallback otomatis ke application/x-www-form-urlencoded jika server MPWA (PHP/Laravel) tidak membaca raw JSON body
+      if (!result.isOk && [400, 401, 415, 422].includes(result.status)) {
+        const formBody = new URLSearchParams({ api_key: cleanApiKey, sender: senderNum, number: target, message: textMsg }).toString();
+        const formHeaders = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'x-api-key': cleanApiKey };
+        const retryForm = await doGatewayRequest('POST', cleanEndpoint, formHeaders, formBody);
+        if (retryForm.isOk) result = retryForm;
+      }
+    } else if (mode === 'wablas') {
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: cleanApiKey };
+      result = await doGatewayRequest('POST', cleanEndpoint, headers, JSON.stringify({ phone: target, message: textMsg }));
+    } else if (mode === 'generic') {
+      const genPayload = { api_key: cleanApiKey, sender: senderNum || undefined, number: target, phone: target, target, to: target, message: textMsg, text: textMsg };
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json', 'x-api-key': cleanApiKey, Authorization: cleanApiKey };
+      result = await doGatewayRequest('POST', cleanEndpoint, headers, JSON.stringify(genPayload));
+    } else {
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: cleanApiKey };
+      result = await doGatewayRequest('POST', cleanEndpoint, headers, JSON.stringify({ target, message: textMsg }));
+    }
+
+    const log = pushLog(db, channelLabel, target, result.isOk ? 'Berhasil' : 'Gagal', result.info, timestamp);
+    return result.isOk
+      ? { ok: true, response: result.info, log }
+      : { ok: false, error: result.info, httpStatus: result.status, url: result.targetUrl, log };
   } catch (err) {
-    const log = pushLog(db, 'WhatsApp API', target, 'Gagal', err.message, timestamp);
-    return { ok: false, error: err.message, log };
+    const errMsg = (err && (err.name === 'TimeoutError' || err.name === 'AbortError'))
+      ? 'Timeout menghubungi server WhatsApp Gateway (lebih dari 15 detik)'
+      : (err?.message || 'Gagal menghubungi server WhatsApp Gateway');
+    const log = pushLog(db, channelLabel, target, 'Gagal', errMsg, timestamp);
+    return { ok: false, error: errMsg, log };
   }
 }
 
 async function sendTelegramServer(db, htmlMessage, timestamp, overrideSettings = null) {
   const { tgBotToken, tgChatId } = overrideSettings || db.settings || {};
-  if (!tgBotToken || !tgChatId) return { ok: false, skipped: true, error: 'Bot Token & Chat ID Telegram belum diisi' };
+  const cleanToken = String(tgBotToken || '').trim();
+  const cleanChatId = String(tgChatId || '').trim();
+  if (!cleanToken || !cleanChatId) return { ok: false, skipped: true, error: 'Bot Token & Chat ID Telegram belum diisi' };
   try {
-    const res = await fetch('https://api.telegram.org/bot' + tgBotToken + '/sendMessage', {
+    const res = await fetch('https://api.telegram.org/bot' + cleanToken + '/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: tgChatId, text: htmlMessage, parse_mode: 'HTML' })
+      body: JSON.stringify({ chat_id: cleanChatId, text: htmlMessage, parse_mode: 'HTML' }),
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
     });
-    const data = await res.json();
-    const ok = res.ok && data.ok;
-    const log = pushLog(db, overrideSettings ? 'Telegram API' : 'Telegram (Cron)', tgChatId, ok ? 'Berhasil' : 'Gagal', data.description || 'OK', timestamp);
-    return ok ? { ok: true, log } : { ok: false, error: data.description || ('HTTP ' + res.status), log };
+    const raw = await res.text();
+    let data = {};
+    try { data = JSON.parse(raw); } catch (e) {}
+    const ok = res.ok && !!data.ok;
+    const desc = data.description || (ok ? 'OK' : ('HTTP ' + res.status));
+    const log = pushLog(db, overrideSettings ? 'Telegram API' : 'Telegram (Cron)', cleanChatId, ok ? 'Berhasil' : 'Gagal', desc, timestamp);
+    return ok ? { ok: true, log } : { ok: false, error: desc, log };
   } catch (err) {
-    const log = pushLog(db, overrideSettings ? 'Telegram API' : 'Telegram (Cron)', tgChatId, 'Gagal', err.message, timestamp);
-    return { ok: false, error: err.message, log };
+    const errMsg = (err && (err.name === 'TimeoutError' || err.name === 'AbortError'))
+      ? 'Timeout menghubungi API Telegram (lebih dari 15 detik)'
+      : (err?.message || 'Error Telegram API');
+    const log = pushLog(db, overrideSettings ? 'Telegram API' : 'Telegram (Cron)', cleanChatId, 'Gagal', errMsg, timestamp);
+    return { ok: false, error: errMsg, log };
   }
 }
 
@@ -398,10 +514,16 @@ class MikroTikBinaryClient {
       this.socket = sock;
       sock.setTimeout(this.timeout);
       const onErr = err => reject(new Error('Koneksi MikroTik gagal: ' + err.message));
+      const onConnectTimeout = () => { sock.destroy(); reject(new Error('Timeout koneksi ke MikroTik')); };
       sock.once('error', onErr);
-      sock.once('timeout', () => { sock.destroy(); reject(new Error('Timeout koneksi ke MikroTik')); });
+      sock.once('timeout', onConnectTimeout);
       sock.once('connect', () => {
         sock.removeListener('error', onErr);
+        sock.removeListener('timeout', onConnectTimeout);
+        sock.on('timeout', () => {
+          sock.destroy();
+          if (this.pending) { const p = this.pending; this.pending = null; p.reject(new Error('Timeout menunggu respons MikroTik')); }
+        });
         sock.on('data', chunk => this._onData(chunk));
         sock.on('error', err => { if (this.pending) { const p = this.pending; this.pending = null; p.reject(err); } });
         sock.on('close', () => { if (this.pending) { const p = this.pending; this.pending = null; p.reject(new Error('Koneksi MikroTik terputus')); } });
@@ -517,11 +639,11 @@ async function syncCustomerMikroTik(db, cus, action, timestamp) {
         }
       }
       const msg = '[ROS7 REST] Profil ' + pppoeUser + ' -> ' + targetProfile + ' (' + kicked + ' sesi di-kick)';
-      pushLog(db, 'MikroTik ROS7', pppoeUser, 'Berhasil', msg, timestamp);
-      return { ok: true, profile: targetProfile, kicked, message: msg };
+      const log = pushLog(db, 'MikroTik ROS7', pppoeUser, 'Berhasil', msg, timestamp);
+      return { ok: true, profile: targetProfile, kicked, message: msg, log };
     } catch (err) {
-      pushLog(db, 'MikroTik ROS7', pppoeUser, 'Gagal', err.message, timestamp);
-      return { ok: false, error: err.message };
+      const log = pushLog(db, 'MikroTik ROS7', pppoeUser, 'Gagal', err.message, timestamp);
+      return { ok: false, error: err.message, log };
     }
   }
 
@@ -541,11 +663,11 @@ async function syncCustomerMikroTik(db, cus, action, timestamp) {
       }
     }
     const msg = '[API 8728] Profil ' + pppoeUser + ' -> ' + targetProfile + ' (' + kicked + ' sesi di-kick)';
-    pushLog(db, 'MikroTik API', pppoeUser, 'Berhasil', msg, timestamp);
-    return { ok: true, profile: targetProfile, kicked, message: msg };
+    const log = pushLog(db, 'MikroTik API', pppoeUser, 'Berhasil', msg, timestamp);
+    return { ok: true, profile: targetProfile, kicked, message: msg, log };
   } catch (err) {
-    pushLog(db, 'MikroTik API', pppoeUser, 'Gagal', err.message, timestamp);
-    return { ok: false, error: err.message };
+    const log = pushLog(db, 'MikroTik API', pppoeUser, 'Gagal', err.message, timestamp);
+    return { ok: false, error: err.message, log };
   } finally {
     client.close();
   }
@@ -748,8 +870,10 @@ function safeJsonParse(raw) {
 }
 
 async function initBaileysSocket() {
-  if (!makeWASocket || !useMultiFileAuthState) {
-    waState.lastError = 'Paket @whiskeysockets/baileys belum terpasang (jalankan npm install).';
+  const ready = await ensureBaileysLoaded();
+  if (!ready) {
+    waState.available = false;
+    waState.lastError = 'Modul @whiskeysockets/baileys gagal dimuat: ' + (baileysLoadError || 'jalankan npm install');
     return waState;
   }
   if (waSock && waState.status === 'connected') return waState;
@@ -881,15 +1005,19 @@ async function initBaileysSocket() {
   return waState;
 }
 
-if (makeWASocket && fs.existsSync(path.join(BAILEYS_AUTH_DIR, 'creds.json'))) {
-  initBaileysSocket();
-}
+ensureBaileysLoaded().then((ok) => {
+  waState.available = ok;
+  waState.baileysVersion = baileysPkgVersion;
+  if (ok && fs.existsSync(path.join(BAILEYS_AUTH_DIR, 'creds.json'))) {
+    initBaileysSocket();
+  }
+});
 
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://' + (req.headers.host || 'localhost')).pathname;
   try {
     if (pathname === '/api/health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, mode: 'armbian-server', baileysAvailable: !!makeWASocket, time: new Date().toISOString() });
+      return sendJson(res, 200, { ok: true, mode: 'armbian-server', baileysAvailable: !!makeWASocket, baileysVersion: baileysPkgVersion, time: new Date().toISOString() });
     }
     if (pathname === '/api/system' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, system: getArmbianSystemInfo() });
@@ -923,7 +1051,8 @@ const server = http.createServer(async (req, res) => {
         ...(db.settings || {}),
         ...(body.waPayloadType ? { waPayloadType: body.waPayloadType } : {}),
         ...(body.waEndpoint ? { waEndpoint: body.waEndpoint } : {}),
-        ...(body.waApiKey ? { waApiKey: body.waApiKey } : {})
+        ...(body.waApiKey ? { waApiKey: body.waApiKey } : {}),
+        ...(body.waSender ? { waSender: body.waSender } : {})
       };
       if (!overrideSettings.waPayloadType) overrideSettings.waPayloadType = 'baileys-builtin';
       const now = getNowParts(overrideSettings.timezone || 'Asia/Makassar');
