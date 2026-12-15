@@ -692,8 +692,10 @@ transform: translateY(0);
                 <label class="block text-xs font-semibold mb-1">Format Payload / Engine</label>
                 <select id="set-wa-payload" onchange="onWaPayloadTypeChange()" class="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
                   <option value="fonnte">Fonnte (target, message)</option>
+                  <option value="mpwa">MPWA — POST (api_key, sender, number, message)</option>
+                  <option value="mpwa-get">MPWA — GET Query (?api_key=&amp;sender=&amp;number=&amp;message=)</option>
                   <option value="wablas">Wablas (phone, message)</option>
-                  <option value="generic">Generic / External Baileys (number, message)</option>
+                  <option value="generic">Generic / Custom WA Gateway (x-api-key + JSON)</option>
                   <option value="baileys-builtin">Baileys Built-in (Scan QR di STB Armbian)</option>
                 </select>
               </div>
@@ -701,6 +703,11 @@ transform: translateY(0);
             <div>
               <label class="block text-xs font-semibold mb-1">API Key / Authorization Token</label>
               <input id="set-wa-apikey" type="password" placeholder="Masukkan API Key / Token" class="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-accent" />
+            </div>
+            <div id="mpwa-sender-wrap" class="hidden">
+              <label class="block text-xs font-semibold mb-1">Nomor Pengirim / Sender (MPWA)</label>
+              <input id="set-wa-sender" type="text" placeholder="62812xxxx (nomor WA yang tertaut di MPWA)" class="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-accent" />
+              <p class="text-[11px] text-slate-500 mt-1">Gunakan endpoint POST MPWA, contoh: <code class="font-mono">https://domain-mpwa.com/send-message</code>. Jika kosong, otomatis memakai No. WhatsApp CS.</p>
             </div>
             <div class="flex justify-end">
               <button type="button" id="btn-test-wa" onclick="testWhatsAppAPI()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"> <i class="fa-brands fa-whatsapp"></i> Tes Kirim WA </button>
@@ -772,7 +779,8 @@ transform: translateY(0);
               </div>
               <div>
                 <label class="block text-xs font-semibold mb-1">String Payload QRIS Statis (Untuk QRIS Dinamis Auto-Nominal)</label>
-                <textarea id="set-qris-payload" rows="2" placeholder="000201010211..." class="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-accent"></textarea>
+                <textarea id="set-qris-payload" rows="2" oninput="updateQrisPayloadValidator()" placeholder="000201010211..." class="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-accent"></textarea>
+                <div id="qris-payload-status" class="text-[11px] text-slate-500 mt-1"></div>
               </div>
               <div class="flex flex-wrap gap-2">
                 <button type="button" onclick="saveAllSettings()" class="px-4 py-2 rounded-xl btn-accent text-xs font-semibold"><i class="fa-solid fa-floppy-disk mr-1"></i> Simpan QRIS</button>
@@ -1063,7 +1071,7 @@ transform: translateY(0);
           ispName: 'ALTRA-NET WiFi', ispLogo: '', ispAddress: 'Jambianom Harmoni, Blok. H12 Desa Medana Kecamatan Tanjung - KLU',
           ispPhone: '6281234567890', timezone: 'Asia/Makassar',
           bankInfo: 'BCA 1234567890 a.n ALTRA NET / BRI 0987654321 / QRIS',
-          waEndpoint: '', waApiKey: '', waPayloadType: 'fonnte',
+          waEndpoint: '', waApiKey: '', waSender: '', waPayloadType: 'fonnte',
           tgBotToken: '', tgChatId: '',
           mtEnabled: false, mtMode: 'api', mtHost: '', mtPort: 8728, mtUser: '', mtPassword: '', mtIsolirProfile: 'ISOLIR-1M',
           qrisEnabled: false, qrisMerchantName: 'ALTRA-NET WiFi', qrisPayload: '', qrisImage: '', qrisAdminFee: 0
@@ -1114,13 +1122,30 @@ transform: translateY(0);
       refreshOverdueStatuses();
     }
 
+    let dbSaveQueue = Promise.resolve();
+
+    async function safeFetchJson(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : {}; } catch (e) {}
+      if (!data) {
+        return { ok: false, status: res.status, error: 'Respons server bukan JSON (HTTP ' + res.status + ')' };
+      }
+      return { ...data, _httpStatus: res.status };
+    }
+
     function saveDatabase() {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); } catch (e) {}
       updateSidebarBadge();
       if (isServerMode) {
-        return fetch('/api/db', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(db)
-        }).catch(err => console.error('Sync STB gagal:', err));
+        const snapshot = JSON.stringify(db);
+        dbSaveQueue = dbSaveQueue.then(() =>
+          fetch('/api/db', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: snapshot
+          }).catch(err => console.error('Sync STB gagal:', err))
+        );
+        return dbSaveQueue;
       }
       return Promise.resolve();
     }
@@ -1573,6 +1598,7 @@ transform: translateY(0);
         if (c) { statusChanged = c.status !== status; Object.assign(c, { name, phone, pppoe, packageId, dueDay, status, isDummy: false }); }
       } else {
         targetId = generateId('CUS');
+        statusChanged = (status === 'Isolir');
         db.customers.unshift({ id: targetId, name, phone, pppoe, packageId, dueDay, status, isDummy: false });
       }
       await saveDatabase();
@@ -1796,6 +1822,7 @@ transform: translateY(0);
       const pad = n => String(n).padStart(2, '0');
 
       let count = 0;
+      const existingInvIds = new Set(db.invoices.map(i => i.id));
       db.customers.filter(c => c.status === 'Aktif').forEach((cus, idx) => {
         const exists = db.invoices.some(i => i.customerId === cus.id && Number(i.month) === month && Number(i.year) === year);
         if (exists) return;
@@ -1804,8 +1831,11 @@ transform: translateY(0);
         const dueDay = Math.min(28, Math.max(1, parseInt(cus.dueDay || 10, 10) || 10));
         const dueDate = `${year}-${pad(month)}-${pad(dueDay)}`;
         const status = dueDate < now.datePart ? 'Jatuh Tempo' : 'Belum Bayar';
+        let invId = `INV-${year}${pad(month)}-${Math.floor(1000+Math.random()*9000)}-${idx+1}`;
+        while (existingInvIds.has(invId)) invId = `INV-${year}${pad(month)}-${Math.floor(10000+Math.random()*90000)}`;
+        existingInvIds.add(invId);
         db.invoices.unshift({
-          id: `INV-${year}${pad(month)}-${Math.floor(1000+Math.random()*9000)}-${idx+1}`,
+          id: invId,
           customerId: cus.id, packageId: cus.packageId, month, year,
           baseAmount: price, extraFee: 0, discount: 0, totalAmount: price,
           dueDate, status, paymentMethod: '', paidAt: '', collectedBy: '', isDummy: false
@@ -1880,7 +1910,7 @@ transform: translateY(0);
       closeModal(); renderInvoicesTable(); renderDashboard();
       showToast(`Invoice ${inv.id} berhasil dilunasi!`, 'success');
 
-      if (needRestore && cus) await syncMikroTikCustomer(cus.id, 'restore');
+      if (needRestore && cus) { renderCustomersTable(); await syncMikroTikCustomer(cus.id, 'restore'); }
 
       if (sendNotif && cus) {
         const varMap = buildInvoiceVarMap(inv, cus, pkg);
@@ -1933,29 +1963,96 @@ transform: translateY(0);
       }
     }
 
-    /* ----- QRIS STATIS & DINAMIS (EMVCo CRC-16) ----- */
+    /* ----- QRIS STATIS & DINAMIS (EMVCo TLV + CRC-16/CCITT-FALSE) ----- */
     function crc16ccitt(str) {
+      const bytes = typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(str)
+        : Array.from(str, c => c.charCodeAt(0) & 0xFF);
       let crc = 0xFFFF;
-      for (let i = 0; i < str.length; i++) {
-        crc ^= str.charCodeAt(i) << 8;
-        for (let j = 0; j < 8; j++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+      for (let i = 0; i < bytes.length; i++) {
+        crc ^= (bytes[i] << 8);
+        for (let j = 0; j < 8; j++) {
+          crc = (crc & 0x8000) ? (((crc << 1) ^ 0x1021) & 0xFFFF) : ((crc << 1) & 0xFFFF);
+        }
       }
-      return (crc & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
+      return crc.toString(16).toUpperCase().padStart(4, '0');
+    }
+
+    function parseQrisTLV(rawPayload) {
+      // Hanya hapus newline/CR di pinggir, JANGAN hapus spasi di dalam nama merchant (Tag 59) / kota (Tag 60)
+      const clean = String(rawPayload || '').replace(/[\r\n]+/g, '').trim();
+      if (!clean || clean.length < 30 || !clean.startsWith('000201')) return null;
+      const tags = [];
+      let i = 0;
+      while (i < clean.length) {
+        if (i + 4 > clean.length) return null;
+        const tag = clean.slice(i, i + 2);
+        const lenStr = clean.slice(i + 2, i + 4);
+        if (!/^\d{2}$/.test(lenStr)) return null;
+        const len = parseInt(lenStr, 10);
+        const valStart = i + 4;
+        const valEnd = valStart + len;
+        if (valEnd > clean.length) return null;
+        tags.push({ tag, value: clean.slice(valStart, valEnd) });
+        i = valEnd;
+      }
+      const hasMerchantAcc = tags.some(t => Number(t.tag) >= 26 && Number(t.tag) <= 51);
+      const hasCountry = tags.some(t => t.tag === '58');
+      if (!hasMerchantAcc || !hasCountry) return null;
+      const tag63 = tags.find(t => t.tag === '63');
+      const crcValid = tag63 ? (crc16ccitt(clean.slice(0, -4)) === tag63.value.toUpperCase()) : false;
+      const merchant = tags.find(t => t.tag === '59')?.value || '-';
+      const city = tags.find(t => t.tag === '60')?.value || '-';
+      return { clean, tags, crcValid, merchant, city };
     }
 
     function generateDynamicQrisString(staticPayload, amount) {
       const numAmt = Math.round(Number(amount) || 0);
       if (numAmt <= 0) return '';
-      const clean = String(staticPayload || '').replace(/[\r\n\s]+/g, '');
-      if (!clean || clean.length < 30 || !clean.startsWith('000201')) return '';
-      let base = clean.slice(0, -4).replace('010211', '010212');
-      base = base.replace(/54\d{2}\d+(?=5802ID)/, '');
+      const parsed = parseQrisTLV(staticPayload);
+      if (!parsed) return '';
       const amtStr = String(numAmt);
-      const tag54 = `54${String(amtStr.length).padStart(2, '0')}${amtStr}`;
-      const idx58 = base.indexOf('5802ID');
-      if (idx58 === -1) return '';
-      const withAmt = base.slice(0, idx58) + tag54 + base.slice(idx58);
-      return withAmt + crc16ccitt(withAmt);
+      const out = [];
+      let hasTag01 = false;
+      let inserted54 = false;
+
+      for (const item of parsed.tags) {
+        if (item.tag === '63' || item.tag === '54') continue;
+        if (item.tag === '01') {
+          hasTag01 = true;
+          out.push({ tag: '01', value: '12' });
+          continue;
+        }
+        if (item.tag === '58' && !inserted54) {
+          out.push({ tag: '54', value: amtStr });
+          inserted54 = true;
+        }
+        out.push(item);
+      }
+      if (!hasTag01) out.splice(1, 0, { tag: '01', value: '12' });
+      if (!inserted54) out.push({ tag: '54', value: amtStr });
+
+      const body = out.map(t => `${t.tag}${String(t.value.length).padStart(2, '0')}${t.value}`).join('') + '6304';
+      return body + crc16ccitt(body);
+    }
+
+    function updateQrisPayloadValidator() {
+      const el = document.getElementById('qris-payload-status');
+      const raw = document.getElementById('set-qris-payload')?.value || '';
+      if (!el) return;
+      if (!raw.trim()) {
+        el.className = 'text-[11px] text-slate-400 mt-1';
+        el.textContent = 'Tempel string QRIS statis mentah (diawali 000201...) hasil scan QRIS merchant Anda tanpa menghapus spasi.';
+        return;
+      }
+      const parsed = parseQrisTLV(raw);
+      if (!parsed) {
+        el.className = 'text-[11px] text-rose-600 font-semibold mt-1';
+        el.textContent = '❌ Format string QRIS tidak valid (struktur EMVCo TLV rusak atau terpotong). Scan ulang QRIS statis asli Anda.';
+      } else {
+        el.className = 'text-[11px] text-emerald-600 font-semibold mt-1';
+        el.textContent = `✅ QRIS Valid — Merchant: ${parsed.merchant} (${parsed.city}) • CRC Asli: ${parsed.crcValid ? 'Cocok' : 'Akan dihitung ulang otomatis'}`;
+      }
     }
 
     function renderQrisPreviewInSettings() {
@@ -1977,6 +2074,7 @@ transform: translateY(0);
           cv.getContext('2d').drawImage(img, 0, 0, w, h);
           db.settings.qrisImage = cv.toDataURL('image/png');
           saveDatabase(); renderQrisPreviewInSettings();
+      updateQrisPayloadValidator();
           showToast('Gambar QRIS Statis berhasil diunggah.', 'success');
         };
         img.src = ev.target.result;
@@ -2000,8 +2098,8 @@ transform: translateY(0);
           <div class="text-xs font-bold text-slate-500">${escapeHtml(db.settings.qrisMerchantName || db.settings.ispName)}</div>
           <div class="text-2xl font-extrabold text-emerald-600">${formatRupiah(finalAmt)}</div>
           ${fee > 0 ? `<div class="text-[11px] text-slate-400">(Termasuk biaya admin QRIS ${formatRupiah(fee)})</div>` : ''}
-          <div class="inline-flex p-3 bg-white rounded-2xl border border-slate-200 shadow-xs">
-            <div id="qris-modal-canvas" class="w-56 h-56 flex items-center justify-center"></div>
+          <div class="inline-flex p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
+            <div id="qris-modal-canvas" class="w-60 h-60 flex items-center justify-center"></div>
           </div>
           <div class="text-[11px] font-semibold ${dynStr ? 'text-emerald-600' : 'text-amber-600'}">
             ${dynStr ? 'QRIS Dinamis — Nominal otomatis terisi saat di-scan' : 'QRIS Statis — Masukkan nominal sesuai tagihan di atas'}
@@ -2015,9 +2113,13 @@ transform: translateY(0);
 
       const container = document.getElementById('qris-modal-canvas');
       if (dynStr && typeof QRCode !== 'undefined') {
-        new QRCode(container, { text: dynStr, width: 224, height: 224, correctLevel: QRCode.CorrectLevel.M });
+        try {
+          new QRCode(container, { text: dynStr, width: 240, height: 240, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L });
+        } catch (err) {
+          container.innerHTML = `<div class="text-xs text-rose-600 p-3">Gagal merender QR: ${escapeHtml(err.message)}</div>`;
+        }
       } else {
-        container.innerHTML = `<img id="qris-static-img" src="${db.settings.qrisImage}" class="w-56 h-56 object-contain" />`;
+        container.innerHTML = `<img id="qris-static-img" src="${db.settings.qrisImage}" class="w-60 h-60 object-contain" />`;
       }
     }
 
@@ -2089,7 +2191,7 @@ transform: translateY(0);
         const dynStr = generateDynamicQrisString(db.settings.qrisPayload, Number(inv.totalAmount) + fee);
         if (dynStr && typeof QRCode !== 'undefined') {
           const tmp = document.createElement('div');
-          new QRCode(tmp, { text: dynStr, width: 160, height: 160 });
+          new QRCode(tmp, { text: dynStr, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.L });
           const cv = tmp.querySelector('canvas');
           if (cv) {
             doc.addImage(cv.toDataURL('image/png'), 'PNG', 156, finalY - 2, 38, 38);
@@ -2389,15 +2491,21 @@ transform: translateY(0);
       const tpl = db.templates.find(t => t.id === document.getElementById('test-tpl-select').value);
       const target = document.getElementById('test-target-input').value.trim();
       if (!tpl || !target) return showToast('Pilih template dan isi target tujuan.', 'error');
-      const sampleMsg = parseTemplate(tpl.body, {
-        nama:'Pelanggan Uji', id_pelanggan:'CUS-TEST', paket:'Family 20 Mbps', tagihan:'Rp 200.000',
-        jatuh_tempo:formatDateIndo(getNowParts().datePart), bulan:formatPeriodName(getNowParts().month, getNowParts().year),
-        status:'Belum Bayar', invoice_id:'INV-TEST', metode_bayar:'QRIS', tanggal_bayar:getNowParts().full,
-        nomor_rekening:db.settings.bankInfo||'-', nama_isp:db.settings.ispName||'ALTRA-BILLING'
-      });
-      if (tpl.channel === 'WhatsApp') await sendWhatsAppMessage(target, sampleMsg, false);
-      else await sendTelegramMessage(sampleMsg, false, target);
-      renderTestTab();
+      const btn = document.getElementById('btn-run-api-test');
+      if (btn) btn.disabled = true;
+      try {
+        const sampleMsg = parseTemplate(tpl.body, {
+          nama:'Pelanggan Uji', id_pelanggan:'CUS-TEST', paket:'Family 20 Mbps', tagihan:'Rp 200.000',
+          jatuh_tempo:formatDateIndo(getNowParts().datePart), bulan:formatPeriodName(getNowParts().month, getNowParts().year),
+          status:'Belum Bayar', invoice_id:'INV-TEST', metode_bayar:'QRIS', tanggal_bayar:getNowParts().full,
+          nomor_rekening:db.settings.bankInfo||'-', nama_isp:db.settings.ispName||'ALTRA-BILLING'
+        });
+        if (tpl.channel === 'WhatsApp') await sendWhatsAppMessage(target, sampleMsg, false);
+        else await sendTelegramMessage(sampleMsg, false, target);
+        renderTestTab();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
     function clearLogs() { db.logs = []; saveDatabase(); renderTestTab(); showToast('Log dibersihkan.', 'info'); }
 
@@ -2419,7 +2527,8 @@ transform: translateY(0);
 
     async function sendWhatsAppMessage(phone, message, silent = false) {
       const target = normalizeWhatsApp(phone);
-      const { waEndpoint, waApiKey, waPayloadType } = db.settings;
+      const { waEndpoint, waApiKey, waSender, waPayloadType } = db.settings;
+      const effectiveSender = normalizeWhatsApp(waSender || db.settings.ispPhone || '');
 
       if (waPayloadType === 'baileys-builtin') {
         if (!isServerMode) {
@@ -2427,12 +2536,11 @@ transform: translateY(0);
           return false;
         }
         try {
-          const res = await fetch('/api/wa/send', {
+          const d = await safeFetchJson('/api/wa/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ phone: target, message, waPayloadType: 'baileys-builtin' })
           });
-          const d = await res.json();
           syncClientLogOnly('WhatsApp Baileys', target, d.ok ? 'Berhasil' : 'Gagal', d.ok ? 'Terkirim' : d.error, d.log);
           if (!silent) showToast(d.ok ? 'Pesan WA terkirim via Baileys!' : ('Gagal Baileys: ' + d.error), d.ok ? 'success' : 'error');
           return !!d.ok;
@@ -2447,34 +2555,55 @@ transform: translateY(0);
         if (!silent) showToast('Endpoint & API Key WhatsApp belum diisi.', 'warning');
         return false;
       }
+      if ((waPayloadType === 'mpwa' || waPayloadType === 'mpwa-get') && !effectiveSender) {
+        if (!silent) showToast('Nomor Pengirim (Sender MPWA) belum diisi.', 'warning');
+        return false;
+      }
+      const channelLabel = (waPayloadType === 'mpwa' || waPayloadType === 'mpwa-get') ? 'WhatsApp MPWA' : 'WhatsApp API';
       if (isServerMode) {
         try {
-          const res = await fetch('/api/wa/send', {
+          const d = await safeFetchJson('/api/wa/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone: target, message, waPayloadType, waEndpoint, waApiKey })
+            body: JSON.stringify({ phone: target, message, waPayloadType, waEndpoint, waApiKey, waSender: effectiveSender })
           });
-          const d = await res.json();
-          syncClientLogOnly('WhatsApp API', target, d.ok ? 'Berhasil' : 'Gagal', d.ok ? (d.response || 'Terkirim') : (d.error || 'Gagal'), d.log);
-          if (!silent) showToast(d.ok ? 'Pesan WA berhasil dikirim!' : ('Gagal kirim WA: ' + (d.error || res.status)), d.ok ? 'success' : 'error');
+          syncClientLogOnly(channelLabel, target, d.ok ? 'Berhasil' : 'Gagal', d.ok ? (d.response || 'Terkirim') : (d.error || 'Gagal'), d.log);
+          if (!silent) showToast(d.ok ? 'Pesan WA berhasil dikirim!' : ('Gagal kirim WA: ' + (d.error || d._httpStatus || 'Error')), d.ok ? 'success' : 'error');
           return !!d.ok;
         } catch (err) {
-          pushClientLog('WhatsApp API', target, 'Gagal', err.message);
+          pushClientLog(channelLabel, target, 'Gagal', err.message);
           if (!silent) showToast('Error WA API Server: ' + err.message, 'error');
           return false;
         }
       }
       let payload = { target, message };
-      if (waPayloadType === 'wablas') payload = { phone: target, message };
-      else if (waPayloadType === 'generic') payload = { number: target, message };
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      if (waPayloadType === 'mpwa') {
+        payload = { api_key: waApiKey, sender: effectiveSender, number: target, message };
+        headers['x-api-key'] = waApiKey;
+        headers.Authorization = waApiKey;
+      } else if (waPayloadType === 'wablas') {
+        payload = { phone: target, message };
+        headers.Authorization = waApiKey;
+      } else if (waPayloadType === 'generic') {
+        payload = { api_key: waApiKey, number: target, message };
+        headers['x-api-key'] = waApiKey;
+        headers.Authorization = waApiKey;
+      } else {
+        headers.Authorization = waApiKey;
+      }
       try {
-        const res = await fetch(waEndpoint, { method:'POST', headers:{'Content-Type':'application/json', Authorization: waApiKey}, body:JSON.stringify(payload) });
+        const res = await fetch(waEndpoint, { method:'POST', headers, body:JSON.stringify(payload) });
         const txt = await res.text();
-        pushClientLog('WhatsApp API', target, res.ok ? 'Berhasil' : 'Gagal', txt || `HTTP ${res.status}`);
-        if (!silent) showToast(res.ok ? 'Pesan WA berhasil dikirim!' : `Gagal kirim WA (${res.status})`, res.ok ? 'success' : 'error');
-        return res.ok;
+        let parsed = null;
+        try { parsed = JSON.parse(txt); } catch (e) {}
+        const isOk = res.ok && (parsed ? parsed.status !== false && parsed.ok !== false : true);
+        const info = parsed?.msg || parsed?.message || parsed?.reason || txt || `HTTP ${res.status}`;
+        pushClientLog(channelLabel, target, isOk ? 'Berhasil' : 'Gagal', info);
+        if (!silent) showToast(isOk ? 'Pesan WA berhasil dikirim!' : `Gagal kirim WA: ${info}`, isOk ? 'success' : 'error');
+        return isOk;
       } catch (err) {
-        pushClientLog('WhatsApp API', target, 'Gagal', err.message);
+        pushClientLog(channelLabel, target, 'Gagal', err.message);
         if (!silent) showToast('Gagal menghubungi WA API (cek CORS/Endpoint): ' + err.message, 'error');
         return false;
       }
@@ -2489,14 +2618,13 @@ transform: translateY(0);
       }
       if (isServerMode) {
         try {
-          const res = await fetch('/api/tg/send', {
+          const d = await safeFetchJson('/api/tg/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tgBotToken: token, tgChatId: chatId, message: htmlMessage })
           });
-          const d = await res.json();
           syncClientLogOnly('Telegram API', chatId, d.ok ? 'Berhasil' : 'Gagal', d.ok ? 'OK' : (d.error || 'Gagal'), d.log);
-          if (!silent) showToast(d.ok ? 'Pesan Telegram terkirim!' : ('Gagal Telegram: ' + (d.error || res.status)), d.ok ? 'success' : 'error');
+          if (!silent) showToast(d.ok ? 'Pesan Telegram terkirim!' : ('Gagal Telegram: ' + (d.error || d._httpStatus || 'Error')), d.ok ? 'success' : 'error');
           return !!d.ok;
         } catch (err) {
           pushClientLog('Telegram API', chatId, 'Gagal', err.message);
@@ -2524,7 +2652,16 @@ transform: translateY(0);
     function onWaPayloadTypeChange() {
       const mode = document.getElementById('set-wa-payload')?.value || 'fonnte';
       const isBaileys = mode === 'baileys-builtin';
+      const isMpwa = mode === 'mpwa' || mode === 'mpwa-get';
       document.getElementById('baileys-panel')?.classList.toggle('hidden', !isBaileys);
+      document.getElementById('mpwa-sender-wrap')?.classList.toggle('hidden', !isMpwa);
+      const ep = document.getElementById('set-wa-endpoint');
+      if (ep) {
+        if (isMpwa) ep.placeholder = 'https://domain-mpwa.com/send-message';
+        else if (mode === 'wablas') ep.placeholder = 'https://pati.wablas.com/api/send-message';
+        else if (mode === 'generic') ep.placeholder = 'http://192.168.88.252:3005/send-message';
+        else ep.placeholder = 'https://api.fonnte.com/send';
+      }
       if (isBaileys) refreshBaileysStatus(false);
     }
 
@@ -2578,7 +2715,20 @@ transform: translateY(0);
       });
     }
 
-    async function testWhatsAppAPI() { await saveAllSettings(true); await sendWhatsAppMessage(db.settings.ispPhone || '6281234567890', `Tes koneksi WhatsApp dari *${db.settings.ispName}* berhasil!`, false); }
+    async function testWhatsAppAPI() {
+      await saveAllSettings(true);
+      const targetPhone = normalizeWhatsApp(db.settings.ispPhone || '');
+      if (!targetPhone || targetPhone === '6281234567890') {
+        return showToast('Ubah No. WhatsApp CS / Admin di Profil Usaha ke nomor WA aktif Anda terlebih dahulu!', 'warning');
+      }
+      const btn = document.getElementById('btn-test-wa');
+      if (btn) btn.disabled = true;
+      try {
+        await sendWhatsAppMessage(targetPhone, `Tes koneksi WhatsApp dari *${db.settings.ispName}* berhasil!`, false);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
     async function testTelegramAPI() { await saveAllSettings(true); await sendTelegramMessage(`✅ Tes koneksi Telegram dari <b>${escapeHtml(db.settings.ispName)}</b> berhasil!`, false); }
 
     function onMikroTikModeChange() {
@@ -2613,8 +2763,12 @@ transform: translateY(0);
     async function syncMikroTikCustomer(customerId, action) {
       if (!isServerMode || !db.settings.mtEnabled) return;
       try {
-        const res = await fetch('/api/mikrotik/sync', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ customerId, action }) });
-        const d = await res.json();
+        const d = await safeFetchJson('/api/mikrotik/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customerId, action })
+        });
+        if (d.log) syncClientLogOnly(d.log.channel, d.log.target, d.log.status, d.log.response, d.log);
         if (d.ok) showToast(d.message, 'success');
         else if (!d.skipped) showToast('MikroTik Sync: ' + (d.error || 'Gagal'), 'warning');
       } catch (e) {}
@@ -2662,6 +2816,8 @@ transform: translateY(0);
       document.getElementById('set-wa-endpoint').value = s.waEndpoint || '';
       document.getElementById('set-wa-payload').value = s.waPayloadType || 'fonnte';
       document.getElementById('set-wa-apikey').value = s.waApiKey || '';
+      const waSenderEl = document.getElementById('set-wa-sender');
+      if (waSenderEl) waSenderEl.value = s.waSender || '';
       document.getElementById('set-tg-token').value = s.tgBotToken || '';
       document.getElementById('set-tg-chatid').value = s.tgChatId || '';
       document.getElementById('set-qris-enabled').checked = !!s.qrisEnabled;
@@ -2693,6 +2849,7 @@ transform: translateY(0);
         waEndpoint: document.getElementById('set-wa-endpoint').value.trim(),
         waPayloadType: document.getElementById('set-wa-payload').value,
         waApiKey: document.getElementById('set-wa-apikey').value.trim(),
+        waSender: normalizeWhatsApp(document.getElementById('set-wa-sender')?.value || ''),
         tgBotToken: document.getElementById('set-tg-token').value.trim(),
         tgChatId: document.getElementById('set-tg-chatid').value.trim(),
         qrisEnabled: document.getElementById('set-qris-enabled').checked,
@@ -2745,7 +2902,10 @@ transform: translateY(0);
 
     function resetFactoryDatabase() {
       openConfirmModal('Reset Factory', 'PERINGATAN: Semua data akan dikembalikan ke pengaturan awal!', () => {
-        db = getSeedDatabase(); saveDatabase(); renderAll(); renderSettingsView();
+        db = getSeedDatabase();
+        currentUser = db.users[0] || null;
+        if (currentUser) localStorage.setItem(SESSION_KEY, JSON.stringify({ id: currentUser.id }));
+        saveDatabase(); applyRoleUI(); renderAll(); renderSettingsView();
         showToast('Database direset ke awal.', 'warning');
       });
     }

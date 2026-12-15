@@ -36,8 +36,14 @@ mkdir -p "$(dirname "${APP_DIR}")"
 if [ -f "${APP_DIR}/data/database.json" ]; then
   cp -f "${APP_DIR}/data/database.json" "/root/altra-database-backup-$(date +%Y%m%d%H%M%S).json"
 fi
-if [ -f "./server.js" ] && { [ -f "./index.html" ] || [ -f "./altra-billing.html" ]; }; then
-  mkdir -p "${APP_DIR}"
+CUR_REAL="$(cd "$(pwd)" && pwd -P)"
+mkdir -p "${APP_DIR}"
+APP_REAL="$(cd "${APP_DIR}" && pwd -P)"
+
+if [ "${CUR_REAL}" = "${APP_REAL}" ]; then
+  echo "[INFO] Installer dijalankan langsung dari ${APP_DIR}, melewati penyalinan file."
+elif [ -f "./server.js" ] && { [ -f "./index.html" ] || [ -f "./altra-billing.html" ]; }; then
+  echo "[INFO] Menyalin file aplikasi dari ${CUR_REAL} ke ${APP_DIR}..."
   cp -f ./server.js "${APP_DIR}/server.js"
   if [ -f "./index.html" ]; then cp -f ./index.html "${APP_DIR}/index.html"; else cp -f ./altra-billing.html "${APP_DIR}/index.html"; fi
   if [ -f "./package.json" ]; then cp -f ./package.json "${APP_DIR}/package.json"; fi
