@@ -1,16 +1,21 @@
 {
   "name": "altra-billing",
-  "version": "1.0.0",
-  "description": "ALTRA-BILLING — Sistem Manajemen Billing WiFi & Message Template Studio (WA/Telegram)",
+  "version": "2.3.1",
+  "description": "ALTRA-BILLING \u2014 Sistem Manajemen Billing WiFi & Message Template Studio (WA/Telegram)",
   "author": "ALTRA-BILLING Team",
   "license": "MIT",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "server:start": "node server.js",
     "build:linux": "electron-builder --linux",
     "build:appimage": "electron-builder --linux AppImage",
     "build:deb": "electron-builder --linux deb",
     "build:targz": "electron-builder --linux tar.gz"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.21",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -19,7 +24,7 @@
   "build": {
     "appId": "id.altrabilling.desktop",
     "productName": "ALTRA-BILLING",
-    "copyright": "Copyright © 2026 ALTRA-BILLING",
+    "copyright": "Copyright \u00a9 2026 ALTRA-BILLING",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -30,7 +35,9 @@
       "package.json",
       "!dist/**",
       "!scripts/**",
-      "!.github/**"
+      "!.github/**",
+      "!data/**",
+      "!server.js"
     ],
     "linux": {
       "target": [
